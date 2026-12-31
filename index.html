@@ -1,0 +1,1892 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LOLabs 1% — Dual Voice Edition</title>
+
+<style>
+*{box-sizing:border-box}
+
+body{
+  margin:0;
+  background:#090612;
+  color:white;
+  font:16px system-ui,sans-serif;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:12px;
+  padding:16px;
+}
+
+h2{
+  margin:5px;
+  font-weight:900;
+  letter-spacing:-1px;
+}
+
+canvas{
+  height:76vh;
+  max-width:100%;
+  border-radius:18px;
+  background:#000;
+  object-fit:contain;
+  box-shadow:0 12px 40px #000a;
+}
+
+.bar{
+  display:flex;
+  gap:12px;
+  flex-wrap:wrap;
+  justify-content:center;
+}
+
+button,a{
+  background:#39ff14;
+  color:#000;
+  border:0;
+  padding:13px 25px;
+  border-radius:30px;
+  font:900 15px system-ui;
+  text-decoration:none;
+  cursor:pointer;
+}
+
+button:disabled{
+  opacity:.5;
+  cursor:not-allowed;
+}
+
+#rec{
+  background:#ff3352;
+  color:white;
+}
+
+#dl{
+  background:#3a90ff;
+  color:white;
+}
+
+#msg{
+  font-size:13px;
+  color:#c7c2d9;
+  text-align:center;
+  min-height:35px;
+  max-width:650px;
+  line-height:1.5;
+}
+
+#progress{
+  width:min(440px,90vw);
+  height:5px;
+  background:#282238;
+  border-radius:20px;
+  overflow:hidden;
+}
+
+#progressFill{
+  height:100%;
+  width:0%;
+  background:#39ff14;
+  transition:width .2s;
+}
+</style>
+</head>
+
+<body>
+
+<h2>LOLabs <span style="color:#39ff14">1%</span></h2>
+
+<canvas id="c" width="1080" height="1920"></canvas>
+
+<div class="bar">
+  <button id="play">▶ Play</button>
+  <button id="rec">● Record Video</button>
+  <a id="dl" hidden>↓ Download</a>
+</div>
+
+<div id="progress">
+  <div id="progressFill"></div>
+</div>
+
+<div id="msg">
+  Ready. Phonon dual-voice engine initialized on demand.
+</div>
+
+<script type="module">
+
+// ==========================================
+// LOLABS 1% — DUAL VOICE EDITION
+// ==========================================
+
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+
+const msg=document.getElementById('msg');
+const playBtn=document.getElementById('play');
+const recBtn=document.getElementById('rec');
+const dl=document.getElementById('dl');
+const progressFill=document.getElementById('progressFill');
+
+const W=1080;
+const H=1920;
+
+const PI=Math.PI;
+const sin=Math.sin;
+const cos=Math.cos;
+const abs=Math.abs;
+
+const INK='#181024';
+const SKIN='#f5c299';
+const SKIND='#df9e72';
+const OR='#ff7b1c';
+const ORD='#cc4f04';
+const JEAN='#2f4585';
+const BLUE='#3a90ff';
+const YEL='#ffd43b';
+const GRN='#39ff14';
+const RED='#ff3352';
+const WH='#fff';
+
+ctx.lineJoin='round';
+ctx.lineCap='round';
+
+// ==========================================
+// PHONON 0.7.1 CONFIGURATION
+// ==========================================
+
+const PHONON_BASE=
+  'https://cdn.jsdelivr.net/npm/phonon-tts@0.7.1/';
+
+const PHONON_MODULE_URL=
+  PHONON_BASE+'index.js';
+
+const PHONON_WORKER_URL=
+  PHONON_BASE+'worker.js';
+
+const VOICE_CATALOG=
+  'https://huggingface.co/gradium/phonon-voices/resolve/main/voices';
+
+const VOICES={
+
+  g:{
+    name:'Easton',
+    url:`${VOICE_CATALOG}/LMDIYE0Oa377Qh6Z.safetensors`,
+    pitchShift:1,
+    ready:false
+  },
+
+  p:{
+    name:'Micah',
+    url:`${VOICE_CATALOG}/40QrMVgAxFiUnP9f.safetensors`,
+    pitchShift:0.96,
+    ready:false
+  }
+
+};
+
+let phononTTS=null;
+let phononModule=null;
+let phononPromise=null;
+
+let phononWorkerBlobURL=null;
+
+const voiceClips=new Map();
+
+let audioGenerationComplete=false;
+
+// ==========================================
+// BLOB WORKER COMPATIBILITY
+// ==========================================
+
+function createPhononWorkerURL(){
+
+  if(phononWorkerBlobURL){
+    return phononWorkerBlobURL;
+  }
+
+  const workerCode=
+    `import ${JSON.stringify(PHONON_WORKER_URL)};`;
+
+  const blob=new Blob(
+    [workerCode],
+    {type:'text/javascript'}
+  );
+
+  phononWorkerBlobURL=
+    URL.createObjectURL(blob);
+
+  return phononWorkerBlobURL;
+
+}
+
+// ==========================================
+// STATUS
+// ==========================================
+
+function setStatus(text){
+  msg.textContent=text;
+}
+
+function setProgress(value){
+
+  progressFill.style.width=
+    Math.max(0,Math.min(100,value))+'%';
+
+}
+
+// ==========================================
+// DRAWING HELPERS
+// ==========================================
+
+function paint(fill,stroke){
+
+  if(fill){
+    ctx.fillStyle=fill;
+    ctx.fill();
+  }
+
+  if(stroke){
+    ctx.strokeStyle=INK;
+    ctx.lineWidth=stroke;
+    ctx.stroke();
+  }
+
+}
+
+function E(x,y,rx,ry,fill,w=8,rot=0){
+
+  ctx.beginPath();
+
+  ctx.ellipse(
+    x,y,
+    Math.max(.1,rx),
+    Math.max(.1,ry),
+    rot,0,PI*2
+  );
+
+  paint(fill,w);
+
+}
+
+function B(x1,y1,x2,y2,r,fill,w=8){
+
+  ctx.beginPath();
+  ctx.roundRect(x1,y1,x2-x1,y2-y1,r);
+
+  paint(fill,w);
+
+}
+
+function P(points,fill,w=7){
+
+  ctx.beginPath();
+
+  points.forEach((p,i)=>{
+    i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]);
+  });
+
+  ctx.closePath();
+
+  paint(fill,w);
+
+}
+
+function L(points,color,w=7,outline=true){
+
+  ctx.beginPath();
+
+  points.forEach((p,i)=>{
+    i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]);
+  });
+
+  if(outline){
+
+    ctx.strokeStyle=INK;
+    ctx.lineWidth=w+16;
+    ctx.stroke();
+
+  }
+
+  ctx.strokeStyle=color;
+  ctx.lineWidth=w;
+  ctx.stroke();
+
+}
+
+function T(x,y,text,size,color=WH,outline=8,rotation=0){
+
+  ctx.save();
+
+  ctx.translate(x,y);
+  ctx.rotate(rotation);
+
+  ctx.font=`900 ${size}px "Arial Black",Impact,sans-serif`;
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+
+  const lines=text.split('\n');
+
+  lines.forEach((line,i)=>{
+
+    const Y=(i-(lines.length-1)/2)*size*1.1;
+
+    if(outline){
+
+      ctx.strokeStyle=INK;
+      ctx.lineWidth=outline*2;
+      ctx.strokeText(line,0,Y);
+
+    }
+
+    ctx.fillStyle=color;
+    ctx.fillText(line,0,Y);
+
+  });
+
+  ctx.restore();
+
+}
+
+// ==========================================
+// EXPRESSIONS
+// ==========================================
+
+function eyes(x,y,gap,r,t,m){
+
+  for(const s of [-1,1]){
+
+    const ex=x+s*gap;
+
+    if(m==='dead'){
+
+      L([
+        [ex-r*.7,y-r*.7],
+        [ex+r*.7,y+r*.7]
+      ],INK,11,false);
+
+      L([
+        [ex+r*.7,y-r*.7],
+        [ex-r*.7,y+r*.7]
+      ],INK,11,false);
+
+      continue;
+
+    }
+
+    if(t%2.4<.11 && m!=='panic'){
+
+      L([[ex-r,y],[ex+r,y]],INK,10,false);
+
+      continue;
+
+    }
+
+    E(
+      ex,y,
+      m==='panic'?r*1.15:r,
+      m==='panic'?r*1.35:r*1.15,
+      WH,6
+    );
+
+    const pr=r*(m==='panic'?.24:.48);
+
+    const jx=m==='panic'
+      ?sin(t*48)*6
+      :sin(t*2.2)*5;
+
+    const jy=m==='panic'
+      ?cos(t*39)*4
+      :2;
+
+    E(ex+jx,y+jy,pr,pr,INK,0);
+
+    E(
+      ex+jx-pr*.35,
+      y+jy-pr*.35,
+      pr*.35,
+      pr*.35,
+      WH,0
+    );
+
+    const tilt={
+      panic:-22,
+      sad:-18,
+      angry:24,
+      happy:-8
+    }[m]||0;
+
+    L([
+      [ex-r*1.05,y-r*1.65+s*tilt*.65],
+      [ex+r*1.05,y-r*1.65-s*tilt*.65]
+    ],INK,12,false);
+
+  }
+
+}
+
+function mouth(x,y,w,t,m,talk){
+
+  if(m==='panic'){
+
+    E(
+      x,y+10,
+      w*.62,
+      w*.62+10*abs(sin(t*20)),
+      '#541221',
+      7
+    );
+
+  }
+
+  else if(talk){
+
+    E(
+      x,y+2,
+      w*.65,
+      10+abs(sin(t*18))*w*.55,
+      '#541221',
+      6
+    );
+
+  }
+
+  else if(m==='happy'){
+
+    ctx.beginPath();
+
+    ctx.ellipse(
+      x,y-w*.15,
+      w,w*.65,
+      0,0,PI
+    );
+
+    ctx.closePath();
+
+    paint('#541221',7);
+
+  }
+
+  else if(m==='sad'){
+
+    ctx.beginPath();
+
+    ctx.ellipse(
+      x,y+w*.55,
+      w*.72,w*.5,
+      0,PI*1.12,PI*1.88
+    );
+
+    paint(null,10);
+
+  }
+
+  else if(m==='dead'){
+
+    L([
+      [x-w*.45,y+10],
+      [x+w*.45,y-2]
+    ],INK,9,false);
+
+  }
+
+  else{
+
+    L([
+      [x-w*.5,y],
+      [x+w*.5,y+5]
+    ],INK,9,false);
+
+  }
+
+}
+
+// ==========================================
+// GUY CHARACTER
+// ==========================================
+
+function guy(x,y,t,m,pose,talk,k=1){
+
+  const run=pose==='run';
+
+  const cy=t*15;
+
+  const sq=run
+    ?1+.06*sin(cy*2)
+    :1+.02*sin(t*3);
+
+  const bob=run
+    ?abs(sin(cy))*-32
+    :sin(t*3.5)*6;
+
+  ctx.save();
+
+  ctx.translate(x,y);
+  ctx.scale(k/sq,k*sq);
+
+  ctx.save();
+  ctx.globalAlpha=.55;
+  E(0,6,175,28,'#0c0816',0);
+  ctx.restore();
+
+  for(const s of [-1,1]){
+
+    const ph=cy+(s>0?0:PI);
+
+    const sw=run?sin(ph)*125:0;
+    const lift=run?Math.max(0,cos(ph))*90:0;
+
+    const fx=s*65+sw;
+    const fy=-28-lift;
+
+    L([
+      [s*48,-230+bob],
+      [s*55+sw*.5,-125-lift*.6],
+      [fx,fy]
+    ],JEAN,60);
+
+    E(fx+s*16,fy+6,56,32,WH,7);
+
+  }
+
+  E(0,-545+bob,132,122,ORD,8);
+
+  B(-122,-482+bob,122,-198+bob,72,OR,8);
+
+  B(-76,-308+bob,76,-225+bob,24,ORD,6);
+
+  for(const s of [-1,1]){
+
+    let el=[s*168,-330+bob];
+    let ha=[s*172,-235+bob];
+
+    if(run){
+
+      const a=sin(cy+(s>0?PI:0));
+
+      el=[s*180,-370+a*55];
+      ha=[s*195,-425+a*135];
+
+    }
+
+    else if(pose==='panic'){
+
+      el=[s*220,-470];
+
+      ha=[
+        s*(145+28*sin(t*24)),
+        -660+25*cos(t*24)
+      ];
+
+    }
+
+    else if(pose==='shrug'){
+
+      el=[s*190,-350];
+
+      ha=[s*242,-445+12*sin(t*5)];
+
+    }
+
+    else if(pose==='plug'&&s>0){
+
+      el=[205,-280];
+
+      ha=[285+14*sin(t*10),-240];
+
+    }
+
+    L([
+      [s*102,-430+bob],
+      el,
+      ha
+    ],OR,58);
+
+    E(ha[0],ha[1],35,35,SKIN,7);
+
+  }
+
+  const hx=sin(t*2.2)*6;
+  const hy=-572+bob;
+
+  for(const s of [-1,1]){
+    E(hx+s*102,hy+8,22,30,SKIN,7);
+  }
+
+  E(hx,hy,104,112,SKIN,8);
+
+  P([
+    [-110,-22],[-118,-90],[-65,-142],
+    [10,-124],[44,-168],[66,-124],
+    [116,-94],[108,-22],[72,-70],
+    [10,-60],[-42,-78],[-82,-56]
+  ].map(([a,b])=>[hx+a,hy+b]),'#3b2116',7);
+
+  eyes(hx,hy-6,42,26,t,m);
+
+  E(hx,hy+32,13,10,SKIND,0);
+
+  mouth(hx,hy+64,38,t,m,talk);
+
+  ctx.restore();
+
+}
+
+// ==========================================
+// PHONE CHARACTER
+// ==========================================
+
+function phone(x,y,t,m,talk){
+
+  const b=sin(t*4.5+x)*11+
+    (m==='panic'?sin(t*42)*10:0);
+
+  ctx.save();
+  ctx.translate(x,y);
+
+  ctx.save();
+  ctx.globalAlpha=.55;
+  E(0,222,128,22,'#0c0816',0);
+  ctx.restore();
+
+  for(const s of [-1,1]){
+
+    const hy=m==='panic'
+      ?-130+44*sin(t*20+s)
+      :(talk&&s>0?-55*abs(sin(t*8)):70)+b;
+
+    L([
+      [s*56,120+b],
+      [s*66,208]
+    ],INK,24,false);
+
+    E(s*80,210,38,19,WH,6);
+
+    L([
+      [s*118,10+b],
+      [s*175,28+b],
+      [s*200,hy]
+    ],BLUE,26);
+
+    E(s*200,hy,30,30,WH,6);
+
+  }
+
+  B(-130,-176+b,130,146+b,52,BLUE,10);
+
+  B(
+    -104,-144+b,
+    104,110+b,
+    32,
+    m==='dead'?'#1c1c28':'#73c8ff',
+    4
+  );
+
+  eyes(0,-48+b,46,33,t+x,m);
+
+  mouth(0,48+b,46,t,m,talk);
+
+  ctx.restore();
+
+  T(x,y+272,'PHONE',36,WH,6);
+
+}
+
+// ==========================================
+// SPEECH BUBBLES
+// ==========================================
+
+function bubble(x,y,text,tx,ty,a,col=WH){
+
+  if(a<=0)return;
+
+  const z=52*Math.min(1.08,.6+a*3);
+
+  const lines=text.split('\n');
+
+  ctx.font=`900 ${z}px "Arial Black",Impact,sans-serif`;
+
+  const w=Math.max(
+    ...lines.map(v=>ctx.measureText(v).width)
+  )/2+44;
+
+  const h=lines.length*z*.58+34;
+
+  P([
+    [x-36,y+h-8],
+    [x+36,y+h-8],
+    [tx,ty]
+  ],col,8);
+
+  B(x-w,y-h,x+w,y+h,46,col,8);
+
+  T(x,y,text,z,INK,0);
+
+}
+
+// ==========================================
+// ROOM
+// ==========================================
+
+function room(t,alarm=false){
+
+  ctx.fillStyle='#4a3878';
+  ctx.fillRect(0,0,W,H);
+
+  if(alarm){
+
+    ctx.save();
+
+    ctx.globalAlpha=.18+.14*sin(t*18);
+
+    ctx.fillStyle='#ff1e3c';
+    ctx.fillRect(0,0,W,H);
+
+    ctx.restore();
+
+  }
+
+  ctx.fillStyle='#995c3f';
+  ctx.fillRect(0,1400,W,520);
+
+  B(82,510,458,940,22,'#141942',18);
+
+  E(345,620,58,58,'#fff2c2',0);
+  E(368,602,50,50,'#141942',0);
+
+  B(665,1185,1130,1445,42,'#417db8',8);
+
+  E(540,1630,440,134,'#c2406c',8);
+
+}
+
+// ==========================================
+// BATTERY
+// ==========================================
+
+function battery(t,p=1){
+
+  B(405,290,655,406,22,'#1b1b2e',10);
+
+  B(658,322,682,374,8,INK);
+
+  if(p>5||(t*6|0)%2){
+
+    B(422,307,448,389,10,RED,0);
+
+  }
+
+  T(540,458,p+'%',72,RED,8);
+
+}
+
+// ==========================================
+// STORY — ORIGINAL DIALOGUE
+// ==========================================
+
+const SC_DATA=[
+
+  [
+    '1% EMERGENCY!!',
+    [
+      [.2,'g','ONE\nPERCENT?!','One percent?!']
+    ],
+    'panic','panic','panic',
+    {alarm:true,pct:1},
+    2.8
+  ],
+
+  [
+    'THE INTERROGATION',
+    [
+      [.2,'g','You were at 100%\nthis morning!',
+       'You were at one hundred percent this morning!'],
+
+      [2.2,'p','That was\nbefore you.',
+       'That was before you.']
+    ],
+    'angry','flat','shrug',
+    {},
+    4.2
+  ],
+
+  [
+    'THE EVIDENCE',
+    [
+      [.2,'g','How did you\nget this low?!',
+       'How did you get this low?!'],
+
+      [1.9,'p','6 hours of\nshort videos.',
+       'Six hours of short videos.']
+    ],
+    'angry','angry','shrug',
+    {},
+    4.3
+  ],
+
+  [
+    'DENIAL',
+    [
+      [.2,'g','That was only\n5 minutes!',
+       'That was only five minutes!'],
+
+      [2.1,'p','You said that\n72 times.',
+       'You said that seventy-two times.']
+    ],
+    'sad','happy','shrug',
+    {},
+    4.3
+  ],
+
+  [
+    'MORE EVIDENCE',
+    [
+      [.2,'p','Brightness: MAX.\nAt 3 AM.',
+       'Brightness max at three AM.'],
+
+      [2.3,'g','I was looking\nfor my charger.',
+       'I was looking for my charger.'],
+
+      [4.0,'p','With your\nphone?',
+       'With your phone?']
+    ],
+    'flat','angry','phone',
+    {},
+    5.8
+  ],
+
+  [
+    'NEGOTIATION',
+    [
+      [.2,'g','Just hold on.\nPlease.',
+       'Just hold on, please.'],
+
+      [2.1,'p','Say sorry first.',
+       'Say sorry first.'],
+
+      [3.8,'g','...Sorry.',
+       'Sorry.']
+    ],
+    'sad','happy','shrug',
+    {},
+    5.2
+  ],
+
+  [
+    'HUNT',
+    [],
+    'panic','run',
+    {},
+    3.4
+  ],
+
+  [
+    'PLUG',
+    [],
+    'sad','run',
+    {},
+    5.0
+  ],
+
+  [
+    'OUTRO',
+    [],
+    'happy','flat',
+    {},
+    3.8
+  ]
+
+];
+
+// ==========================================
+// TIMELINE
+// ==========================================
+
+const SCENE_STARTS=[];
+
+let TOTAL=0;
+
+for(const s of SC_DATA){
+
+  SCENE_STARTS.push(TOTAL);
+
+  TOTAL+=s[s.length-1];
+
+}
+
+// ==========================================
+// PHONON 0.7.1 INITIALIZATION
+// ==========================================
+
+async function initPhonon(){
+
+  if(phononTTS&&audioGenerationComplete){
+    return phononTTS;
+  }
+
+  if(phononPromise){
+    return phononPromise;
+  }
+
+  phononPromise=(async()=>{
+
+    try{
+
+      setProgress(0);
+
+      setStatus('Loading Phonon TTS 0.7.1...');
+
+      // Create the Blob Worker wrapper first.
+
+      const workerUrl=createPhononWorkerURL();
+
+      // Import the same module used by VOXORA.
+
+      phononModule=await import(PHONON_MODULE_URL);
+
+      if(!phononModule.PhononTTS){
+        throw new Error('PhononTTS export not found.');
+      }
+
+      phononTTS=await phononModule.PhononTTS.load({
+
+        lang:'en',
+
+        quant:'q8',
+
+        cache:true,
+
+        threads:1,
+
+        workerUrl,
+
+        onProgress:(info)=>{
+
+          const {
+            file,
+            loaded,
+            total,
+            cached
+          }=info||{};
+
+          if(cached)return;
+
+          const percent=total
+            ?Math.round(loaded/total*100)
+            :0;
+
+          setStatus(
+            `Downloading ${file||'Phonon model'}: ${percent}%`
+          );
+
+        }
+
+      });
+
+      if(!phononTTS){
+        throw new Error('Phonon engine failed to load.');
+      }
+
+      // Register both voices.
+
+      setStatus('Registering Easton and Micah...');
+
+      for(const key of ['g','p']){
+
+        const voice=VOICES[key];
+
+        setStatus(`Loading ${voice.name} voice...`);
+
+        await phononTTS.addVoice(
+          voice.name,
+          voice.url
+        );
+
+        const available=
+          Array.from(phononTTS.voices||[]);
+
+        if(!available.includes(voice.name)){
+
+          throw new Error(
+            `${voice.name} was not registered.`
+          );
+
+        }
+
+        voice.ready=true;
+
+      }
+
+      // Generate dialogue using the 0.7.1 PCM API.
+
+      const totalLines=SC_DATA.reduce(
+        (sum,scene)=>sum+(scene[1]?.length||0),
+        0
+      );
+
+      let generated=0;
+
+      voiceClips.clear();
+
+      for(let n=0;n<SC_DATA.length;n++){
+
+        const lines=SC_DATA[n][1]||[];
+
+        for(let i=0;i<lines.length;i++){
+
+          const [at,who,displayText,spoken]=lines[i];
+
+          const voice=VOICES[who];
+
+          if(!voice||!voice.ready){
+
+            throw new Error(
+              `Missing voice for ${who}.`
+            );
+
+          }
+
+          setStatus(
+            `Generating ${voice.name}: ${generated+1}/${totalLines}`
+          );
+
+          // 0.7.1 returns Float32Array PCM.
+
+          const pcm=await phononTTS.synth(
+
+            spoken,
+
+            {voice:voice.name}
+
+          );
+
+          if(!pcm||!pcm.length){
+
+            throw new Error(
+              `Empty PCM generated for ${voice.name}.`
+            );
+
+          }
+
+          // Convert PCM to a WAV Blob.
+
+          const wav=phononModule.encodeWav(
+            pcm,
+            phononTTS.sampleRate
+          );
+
+          if(!wav||!wav.size){
+
+            throw new Error(
+              `WAV encoding failed for ${voice.name}.`
+            );
+
+          }
+
+          voiceClips.set(`${n}:${i}`,{
+
+            at,
+            who,
+            displayText,
+            spoken,
+            wav,
+            buffer:null,
+            duration:0
+
+          });
+
+          generated++;
+
+          setProgress(
+            generated/totalLines*100
+          );
+
+        }
+
+      }
+
+      audioGenerationComplete=true;
+
+      setStatus(
+        `READY — Easton and Micah loaded. ${generated} dialogue clips generated.`
+      );
+
+      return phononTTS;
+
+    }catch(error){
+
+      console.error(
+        'PHONON INITIALIZATION ERROR:',
+        error
+      );
+
+      phononTTS=null;
+      phononModule=null;
+      phononPromise=null;
+
+      audioGenerationComplete=false;
+
+      for(const voice of Object.values(VOICES)){
+        voice.ready=false;
+      }
+
+      voiceClips.clear();
+
+      throw error;
+
+    }
+
+  })();
+
+  return phononPromise;
+
+}
+
+// ==========================================
+// AUDIO
+// ==========================================
+
+let audioContext=null;
+
+let animationFrame=null;
+
+let recorder=null;
+
+let activeNodes=[];
+
+let recordingVideoStream=null;
+let recordingAudioStream=null;
+
+function stopAudio(){
+
+  if(animationFrame!==null){
+
+    cancelAnimationFrame(animationFrame);
+
+    animationFrame=null;
+
+  }
+
+  activeNodes.forEach(node=>{
+
+    try{
+      node.stop();
+    }catch(_){}
+
+  });
+
+  activeNodes=[];
+
+  if(audioContext){
+
+    const old=audioContext;
+
+    audioContext=null;
+
+    old.close().catch(()=>{});
+
+  }
+
+}
+
+// ==========================================
+// DECODE WAV FILES
+// ==========================================
+
+async function prepareVoiceBuffers(context){
+
+  let count=0;
+
+  for(const [key,meta] of voiceClips){
+
+    if(!meta.buffer){
+
+      const arrayBuffer=await meta.wav.arrayBuffer();
+
+      const decoded=await context.decodeAudioData(
+        arrayBuffer
+      );
+
+      meta.buffer=decoded;
+
+      const cfg=VOICES[meta.who];
+
+      const rate=cfg.pitchShift||1;
+
+      meta.duration=decoded.duration/rate;
+
+    }
+
+    count++;
+
+  }
+
+  if(count!==voiceClips.size){
+
+    throw new Error(
+      'Some dialogue audio could not be decoded.'
+    );
+
+  }
+
+}
+
+// ==========================================
+// SPEAKER DETECTION
+// ==========================================
+
+function activeSpeaker(n,t){
+
+  const lines=SC_DATA[n][1]||[];
+
+  let who=null;
+  let talking=false;
+
+  for(let i=0;i<lines.length;i++){
+
+    const [at,speaker]=lines[i];
+
+    if(t>=at){
+
+      who=speaker;
+
+      const meta=voiceClips.get(`${n}:${i}`);
+
+      talking=!!meta&&t-at<=meta.duration;
+
+    }
+
+  }
+
+  return {who,talking};
+
+}
+
+// ==========================================
+// FRAME RENDERER
+// ==========================================
+
+function frame(time){
+
+  let n=0;
+
+  let t=time;
+
+  while(
+    n<SC_DATA.length-1&&
+    t>=SC_DATA[n][SC_DATA[n].length-1]
+  ){
+
+    t-=SC_DATA[n][SC_DATA[n].length-1];
+
+    n++;
+
+  }
+
+  ctx.save();
+
+  const s=SC_DATA[n];
+
+  if(n<6){
+
+    const [title,lines,gm,pm,pose,opts]=s;
+
+    room(t,opts.alarm);
+
+    T(540,200,title,72,YEL);
+
+    battery(t,opts.pct??1);
+
+    const {who,talking}=activeSpeaker(n,t);
+
+    guy(
+      305,1665,t,
+      gm,
+      pose,
+      who==='g'&&talking
+    );
+
+    phone(
+      815,1365,t,
+      pm,
+      who==='p'&&talking
+    );
+
+    const cur=lines.filter(l=>t>=l[0]).pop();
+
+    if(cur){
+
+      bubble(
+        cur[1]==='g'?450:635,
+        675,
+        cur[2],
+        cur[1]==='g'?325:805,
+        cur[1]==='g'?935:1095,
+        t-cur[0]
+      );
+
+    }
+
+  }
+
+  else if(n===6){
+
+    room(t,true);
+
+    const ph=(t*.85)%2;
+
+    const x=160+760*(ph<1?ph:2-ph);
+
+    guy(x,1680,t,'panic','run',false,1.12);
+
+    T(540,220,'THE CHARGER HUNT',74,YEL);
+
+    bubble(
+      540,415,
+      'WHERE IS IT?!',
+      x,855,
+      t-.15,
+      YEL
+    );
+
+  }
+
+  else if(n===7){
+
+    room(t);
+
+    const dead=t>2.3;
+
+    guy(
+      315,1680,t,
+      dead?'sad':'happy',
+      dead?'shrug':'plug',
+      dead
+    );
+
+    phone(
+      820,1380,t,
+      dead?'dead':'happy',
+      false
+    );
+
+    bubble(
+      500,610,
+      dead?'Wrong angle.\nNever charging.':'PLUGGED IN!',
+      350,930,
+      dead?t-2.3:t-.2,
+      dead?WH:GRN
+    );
+
+  }
+
+  else{
+
+    ctx.fillStyle='#07050f';
+
+    ctx.fillRect(0,0,W,H);
+
+    T(540,1000,'LOLabs',190,GRN);
+
+    T(540,1185,'What % are you at?',46,YEL);
+
+  }
+
+  ctx.restore();
+
+}
+
+// ==========================================
+// SOUND EFFECTS
+// ==========================================
+
+function tone(context,out,at,f0,f1,d,v,type='sine'){
+
+  const osc=context.createOscillator();
+
+  const gain=context.createGain();
+
+  osc.type=type;
+
+  osc.frequency.setValueAtTime(f0,at);
+
+  osc.frequency.linearRampToValueAtTime(
+    f1,
+    at+d
+  );
+
+  gain.gain.setValueAtTime(v,at);
+
+  gain.gain.linearRampToValueAtTime(
+    .001,
+    at+d
+  );
+
+  osc.connect(gain).connect(out);
+
+  osc.start(at);
+
+  osc.stop(at+d);
+
+  activeNodes.push(osc);
+
+}
+
+function scheduleSFX(context,bus,t0){
+
+  SC_DATA.forEach((scene,n)=>{
+
+    const duration=scene[scene.length-1];
+
+    const start=t0+SCENE_STARTS[n];
+
+    if(n){
+
+      tone(
+        context,bus,start,
+        220,920,.2,.14,
+        'triangle'
+      );
+
+    }
+
+    if(n===6){
+
+      for(let k=0;k*.22<duration;k++){
+
+        tone(
+          context,bus,
+          start+k*.22,
+          140,62,
+          .09,.25
+        );
+
+      }
+
+    }
+
+    if(n===7){
+
+      tone(
+        context,bus,
+        start+2.3,
+        520,75,
+        1,.14,
+        'sawtooth'
+      );
+
+    }
+
+  });
+
+}
+
+// ==========================================
+// VOICE SCHEDULER
+// ==========================================
+
+function scheduleVO(context,bus,t0){
+
+  for(let n=0;n<SC_DATA.length;n++){
+
+    const lines=SC_DATA[n][1]||[];
+
+    for(let i=0;i<lines.length;i++){
+
+      const meta=voiceClips.get(`${n}:${i}`);
+
+      if(!meta||!meta.buffer){
+        continue;
+      }
+
+      const cfg=VOICES[meta.who];
+
+      const source=context.createBufferSource();
+
+      source.buffer=meta.buffer;
+
+      source.playbackRate.value=
+        cfg.pitchShift||1;
+
+      const gain=context.createGain();
+
+      gain.gain.value=1.35;
+
+      source.connect(gain).connect(bus);
+
+      source.start(
+        t0+SCENE_STARTS[n]+meta.at
+      );
+
+      activeNodes.push(source);
+
+    }
+
+  }
+
+}
+
+// ==========================================
+// RECORDING CLEANUP
+// ==========================================
+
+function cleanupRecordingStreams(){
+
+  if(recordingVideoStream){
+
+    recordingVideoStream.getTracks().forEach(track=>{
+      track.stop();
+    });
+
+    recordingVideoStream=null;
+
+  }
+
+  if(recordingAudioStream){
+
+    recordingAudioStream.getTracks().forEach(track=>{
+      track.stop();
+    });
+
+    recordingAudioStream=null;
+
+  }
+
+}
+
+// ==========================================
+// PLAYBACK / RECORDING
+// ==========================================
+
+async function start(record=false){
+
+  if(playBtn.disabled||recBtn.disabled){
+    return;
+  }
+
+  stopAudio();
+
+  playBtn.disabled=true;
+  recBtn.disabled=true;
+
+  dl.hidden=true;
+
+  setProgress(0);
+
+  if(dl.href){
+
+    URL.revokeObjectURL(dl.href);
+
+    dl.removeAttribute('href');
+
+  }
+
+  try{
+
+    const AudioContextClass=
+      window.AudioContext||window.webkitAudioContext;
+
+    if(!AudioContextClass){
+
+      throw new Error(
+        'Web Audio API unavailable.'
+      );
+
+    }
+
+    audioContext=new AudioContextClass();
+
+    await audioContext.resume();
+
+    // Initialize Phonon and generate all dialogue.
+
+    await initPhonon();
+
+    // Decode WAV files.
+
+    setStatus('Preparing dialogue audio...');
+
+    await prepareVoiceBuffers(audioContext);
+
+    const master=audioContext.createGain();
+
+    const sfxBus=audioContext.createGain();
+
+    const voBus=audioContext.createGain();
+
+    sfxBus.gain.value=.55;
+
+    voBus.gain.value=1;
+
+    sfxBus.connect(master);
+
+    voBus.connect(master);
+
+    master.connect(audioContext.destination);
+
+    // ======================================
+    // RECORDING SETUP
+    // ======================================
+
+    if(record){
+
+      if(!window.MediaRecorder){
+
+        throw new Error(
+          'MediaRecorder unsupported.'
+        );
+
+      }
+
+      if(!canvas.captureStream){
+
+        throw new Error(
+          'Canvas recording unsupported.'
+        );
+
+      }
+
+      const destination=
+        audioContext.createMediaStreamDestination();
+
+      master.connect(destination);
+
+      const supported=[
+
+        'video/mp4;codecs=avc1,mp4a.40.2',
+
+        'video/mp4',
+
+        'video/webm;codecs=vp9,opus',
+
+        'video/webm;codecs=vp8,opus',
+
+        'video/webm'
+
+      ];
+
+      const type=supported.find(
+        t=>MediaRecorder.isTypeSupported(t)
+      );
+
+      if(!type){
+
+        throw new Error(
+          'No supported recording format.'
+        );
+
+      }
+
+      const extension=type.includes('mp4')
+        ?'mp4'
+        :'webm';
+
+      const chunks=[];
+
+      recordingVideoStream=canvas.captureStream(30);
+
+      recordingAudioStream=destination.stream;
+
+      const stream=new MediaStream([
+
+        ...recordingVideoStream.getVideoTracks(),
+
+        ...recordingAudioStream.getAudioTracks()
+
+      ]);
+
+      recorder=new MediaRecorder(stream,{
+
+        mimeType:type,
+
+        videoBitsPerSecond:8000000
+
+      });
+
+      recorder.ondataavailable=e=>{
+
+        if(e.data.size>0){
+          chunks.push(e.data);
+        }
+
+      };
+
+      recorder.onstop=()=>{
+
+        const blob=new Blob(chunks,{type});
+
+        const url=URL.createObjectURL(blob);
+
+        dl.href=url;
+
+        dl.download=`lolabs_1_percent.${extension}`;
+
+        dl.hidden=false;
+
+        setStatus(
+          `Recording exported successfully! Format: ${extension.toUpperCase()}`
+        );
+
+        cleanupRecordingStreams();
+
+      };
+
+      recorder.onerror=e=>{
+
+        console.error('Recorder error:',e);
+
+        setStatus('Recording failed.');
+
+        cleanupRecordingStreams();
+
+      };
+
+      setStatus('Recording started...');
+
+      recorder.start(1000);
+
+    }
+
+    // ======================================
+    // START TIMELINE
+    // ======================================
+
+    const startTime=audioContext.currentTime+.15;
+
+    scheduleSFX(
+      audioContext,
+      sfxBus,
+      startTime
+    );
+
+    scheduleVO(
+      audioContext,
+      voBus,
+      startTime
+    );
+
+    function loop(){
+
+      if(!audioContext){
+        return;
+      }
+
+      const elapsed=Math.max(
+        0,
+        audioContext.currentTime-startTime
+      );
+
+      frame(Math.min(elapsed,TOTAL-.01));
+
+      if(elapsed<TOTAL){
+
+        animationFrame=requestAnimationFrame(loop);
+
+      }
+
+      else{
+
+        frame(TOTAL-.01);
+
+        animationFrame=null;
+
+        if(recorder&&recorder.state!=='inactive'){
+
+          recorder.stop();
+
+        }
+
+        playBtn.disabled=false;
+
+        recBtn.disabled=false;
+
+        if(!record){
+
+          setStatus('Playback finished.');
+
+        }
+
+      }
+
+    }
+
+    setProgress(100);
+
+    loop();
+
+  }catch(error){
+
+    console.error('PLAYBACK ERROR:',error);
+
+    setStatus(
+      `ERROR: ${error.message||String(error)}`
+    );
+
+    if(recorder&&recorder.state!=='inactive'){
+
+      recorder.onstop=null;
+
+      try{
+        recorder.stop();
+      }catch(_){}
+
+      cleanupRecordingStreams();
+
+    }
+
+    stopAudio();
+
+    playBtn.disabled=false;
+
+    recBtn.disabled=false;
+
+  }
+
+}
+
+// ==========================================
+// BUTTONS
+// ==========================================
+
+playBtn.addEventListener('click',()=>{
+  start(false);
+});
+
+recBtn.addEventListener('click',()=>{
+  start(true);
+});
+
+// ==========================================
+// INITIAL FRAME
+// ==========================================
+
+frame(1);
+
+// ==========================================
+// CLEANUP
+// ==========================================
+
+window.addEventListener('pagehide',()=>{
+
+  stopAudio();
+
+  cleanupRecordingStreams();
+
+  if(phononTTS){
+
+    try{
+      phononTTS.dispose();
+    }catch(_){}
+
+  }
+
+  // Keep the worker URL alive until page teardown.
+  // The browser releases the Blob URL with the document.
+
+});
+
+</script>
+
+</body>
+</html>
